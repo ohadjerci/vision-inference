@@ -107,3 +107,35 @@ def test_environment_configuration(tmp_path):
     )
     assert settings.model_version == "3"
     assert settings.cache_dir.is_dir()
+
+
+def test_defect_environment_configuration(tmp_path):
+    settings = Settings.from_env(
+        {
+            "MODEL_NAME": "MNIST",
+            "MODEL_VERSION": "7",
+            "DEFECT_MODEL_NAME": "custom-PCB",
+            "DEFECT_MODEL_VERSION": " 2 ",
+            "MODEL_CACHE_DIR": str(tmp_path),
+        },
+        mode="defect",
+    )
+    assert settings.model_name == "custom-PCB"
+    assert settings.model_version == "2"
+    assert Settings.from_env({"MODEL_CACHE_DIR": str(tmp_path)}, mode="defect").model_name == "PCB"
+
+
+def test_upload_limit_configuration():
+    from inference_backend.settings import UploadLimits
+
+    assert UploadLimits.from_env({}) == UploadLimits()
+    assert UploadLimits.from_env(
+        {"MAX_UPLOAD_BYTES": "100", "MAX_IMAGE_PIXELS": "200"}
+    ) == UploadLimits(100, 200)
+    for values in (
+        {"MAX_UPLOAD_BYTES": "0"},
+        {"MAX_IMAGE_PIXELS": "-1"},
+        {"MAX_UPLOAD_BYTES": "invalid"},
+    ):
+        with pytest.raises(ValueError):
+            UploadLimits.from_env(values)

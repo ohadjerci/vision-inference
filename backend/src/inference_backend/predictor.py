@@ -19,6 +19,37 @@ class Prediction:
     model_version: str
 
 
+def resolve_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Read inference settings without executing training transforms or custom code."""
+    resolved = dict(metadata)
+    preprocessing = metadata.get("preprocessing")
+    if isinstance(preprocessing, dict):
+        supported = {"channels", "image_size", "mean", "std", "interpolation", "train_transforms"}
+        if preprocessing.keys() - supported:
+            raise ValueError("Unsupported preprocessing settings")
+        for key in supported - {"train_transforms"}:
+            if key in preprocessing:
+                if key in resolved and resolved[key] != preprocessing[key]:
+                    raise ValueError(f"Conflicting preprocessing metadata: {key}")
+                resolved[key] = preprocessing[key]
+    elif preprocessing is not None and preprocessing != "mnist-v1":
+        if not isinstance(preprocessing, (list, tuple)) or any(
+            item not in {"Resize", "ToTensor", "Normalize"} for item in preprocessing
+        ):
+            raise ValueError("Unsupported preprocessing operations")
+    return resolved
+
+
+@dataclass(frozen=True)
+class Preprocessing:
+    height: int
+    width: int
+    channels: int
+    mean: torch.Tensor
+    std: torch.Tensor
+    interpolation: Image.Resampling
+
+
 def _dimensions(metadata: dict[str, Any], key: str, length: int) -> list[int]:
     value = metadata.get(key)
     if (
@@ -47,7 +78,8 @@ def _normalization(metadata: dict[str, Any], key: str, channels: int) -> torch.T
     return torch.tensor(values, dtype=torch.float32).view(-1, 1, 1)
 
 
-def preprocess(image_path: Path, metadata: dict[str, Any]) -> torch.Tensor:
+def preprocessing_settings(metadata: dict[str, Any]) -> Preprocessing:
+    metadata = resolve_metadata(metadata)
     height, width = _dimensions(metadata, "image_size", 2)
     if "input_shape" in metadata:
         channels, shape_height, shape_width = _dimensions(metadata, "input_shape", 3)
@@ -59,30 +91,75 @@ def preprocess(image_path: Path, metadata: dict[str, Any]) -> torch.Tensor:
             for key in ("mean", "std")
             if isinstance((value := metadata.get(key)), (list, tuple))
         ]
-        channels = max(lengths, default=1)
-    if channels not in (1, 3):
+        channels = metadata.get("channels", max(lengths, default=1))
+    if type(channels) is not int or channels not in (1, 3):
         raise ValueError("Metadata must specify 1 or 3 input channels")
+    if "channels" in metadata and (
+        type(metadata["channels"]) is not int or metadata["channels"] != channels
+    ):
+        raise ValueError("Metadata channels must match input_shape")
     mean = _normalization(metadata, "mean", channels)
     std = _normalization(metadata, "std", channels)
+    filters = {
+        "nearest": Image.Resampling.NEAREST,
+        "bilinear": Image.Resampling.BILINEAR,
+        "bicubic": Image.Resampling.BICUBIC,
+        "lanczos": Image.Resampling.LANCZOS,
+    }
+    interpolation = metadata.get("interpolation", "bilinear")
+    if not isinstance(interpolation, str) or interpolation not in filters:
+        raise ValueError("Unsupported preprocessing interpolation")
+    return Preprocessing(height, width, channels, mean, std, filters[interpolation])
+
+
+def class_labels(metadata: dict[str, Any]) -> list[str | int]:
+    labels = metadata.get("labels")
+    if (
+        not isinstance(labels, (list, tuple))
+        or not labels
+        or any(type(label) not in (str, int) or label == "" for label in labels)
+        or len({str(label) for label in labels}) != len(labels)
+    ):
+        raise ValueError("Metadata labels must be a non-empty list of unique strings or integers")
+    if "num_classes" in metadata and (
+        type(metadata["num_classes"]) is not int or metadata["num_classes"] != len(labels)
+    ):
+        raise ValueError("Metadata num_classes must match labels")
+    return list(labels)
+
+
+def preprocess(image_path: Path, metadata: dict[str, Any]) -> torch.Tensor:
+    spec = preprocessing_settings(metadata)
     with Image.open(image_path) as image:
         if image.format not in {"PNG", "JPEG"}:
             raise ValueError("Expected a PNG or JPEG image")
-        resized = image.convert("L" if channels == 1 else "RGB").resize(
-            (width, height), Image.Resampling.BILINEAR
+        resized = image.convert("L" if spec.channels == 1 else "RGB").resize(
+            (spec.width, spec.height), spec.interpolation
         )
         pixels = np.asarray(resized, dtype=np.float32).copy() / 255.0
-    if channels == 1:
+    if spec.channels == 1:
         pixels = pixels[:, :, np.newaxis]
     inputs = torch.from_numpy(pixels).permute(2, 0, 1)
-    return ((inputs - mean) / std).unsqueeze(0)
+    return ((inputs - spec.mean) / spec.std).unsqueeze(0)
 
 
 def predict(model: LoadedModel, image_path: Path, metadata: dict[str, Any]) -> Prediction:
-    labels = metadata.get("labels")
-    if not isinstance(labels, (list, tuple)) or not labels:
-        raise ValueError("Metadata labels must be a non-empty list")
-    classes = len(labels)
-    inputs = preprocess(image_path, metadata).to(model.device)
+    classes = len(class_labels(metadata))
+    return _predict_inputs(model, preprocess(image_path, metadata), classes)
+
+
+def validate_model(model: LoadedModel) -> None:
+    """Check the model contract before marking a prediction mode ready."""
+    spec = preprocessing_settings(model.metadata)
+    _predict_inputs(
+        model,
+        torch.zeros(1, spec.channels, spec.height, spec.width),
+        len(class_labels(model.metadata)),
+    )
+
+
+def _predict_inputs(model: LoadedModel, inputs: torch.Tensor, classes: int) -> Prediction:
+    inputs = inputs.to(model.device)
     model.network.eval()
     with torch.inference_mode():
         logits = model.network(inputs)

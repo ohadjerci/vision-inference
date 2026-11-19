@@ -33,12 +33,30 @@ class Settings:
             pass
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
+    def from_env(cls, env: Mapping[str, str] | None = None, *, mode: str = "mnist") -> "Settings":
         values = os.environ if env is None else env
-        version = values.get("MODEL_VERSION", "").strip() or None
+        prefix = "DEFECT_" if mode == "defect" else ""
+        version = values.get(f"{prefix}MODEL_VERSION", "").strip() or None
         return cls(
             tracking_uri=values.get("MLFLOW_TRACKING_URI", "http://localhost:50001"),
-            model_name=values.get("MODEL_NAME", "MNIST"),
+            model_name=values.get(f"{prefix}MODEL_NAME", "PCB" if mode == "defect" else "MNIST"),
             model_version=version,
             cache_dir=Path(values.get("MODEL_CACHE_DIR", str(cls.cache_dir))).expanduser(),
         )
+
+
+@dataclass(frozen=True)
+class UploadLimits:
+    max_bytes: int = 10 * 1024 * 1024
+    max_pixels: int = 25_000_000
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "UploadLimits":
+        values = os.environ if env is None else env
+        limits = cls(
+            max_bytes=int(values.get("MAX_UPLOAD_BYTES", cls.max_bytes)),
+            max_pixels=int(values.get("MAX_IMAGE_PIXELS", cls.max_pixels)),
+        )
+        if limits.max_bytes <= 0 or limits.max_pixels <= 0:
+            raise ValueError("MAX_UPLOAD_BYTES and MAX_IMAGE_PIXELS must be positive integers")
+        return limits

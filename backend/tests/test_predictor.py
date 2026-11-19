@@ -147,3 +147,86 @@ def test_cli_passes_cuda(loaded_model, image_path, monkeypatch, capsys):
     assert cli.main(["--device", "cuda", str(image_path)]) == 0
     assert load.call_args.args[1] == "cuda"
     assert json.loads(capsys.readouterr().out)["model_version"] == "7"
+
+
+def test_nested_pcb_metadata_and_training_only_transforms(image_path):
+    metadata = {
+        "input_shape": [3, 4, 7],
+        "labels": ["OK", "defective"],
+        "num_classes": 2,
+        "preprocessing": {
+            "channels": 3,
+            "image_size": [4, 7],
+            "mean": [0.5] * 3,
+            "std": [0.5] * 3,
+            "interpolation": "bilinear",
+            "train_transforms": [{"_target_": "never.execute"}],
+        },
+    }
+    inputs = preprocess(image_path, metadata)
+    assert inputs.shape == (1, 3, 4, 7)
+    torch.testing.assert_close(inputs, torch.ones_like(inputs))
+    assert predictor.class_labels(metadata) == ["OK", "defective"]
+
+
+@pytest.mark.parametrize("interpolation", ["nearest", "bilinear", "bicubic", "lanczos"])
+def test_metadata_interpolation(tmp_path, metadata, interpolation):
+    path = tmp_path / "pattern.png"
+    image = Image.new("L", (3, 3))
+    image.putpixel((1, 1), 255)
+    image.save(path)
+    metadata.update(image_size=[7, 5], mean=0.0, std=1.0, interpolation=interpolation)
+    result = preprocess(path, metadata)
+    expected = image.resize((5, 7), getattr(Image.Resampling, interpolation.upper()))
+    import numpy as np
+
+    torch.testing.assert_close(
+        result[0, 0], torch.from_numpy(np.asarray(expected).copy()).float() / 255
+    )
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"preprocessing": {"crop": 10}},
+        {"preprocessing": {"mean": 0.5}},
+        {"preprocessing": "unknown-v2"},
+        {"preprocessing": ["RandomCrop"]},
+        {"channels": 2},
+        {"channels": True, "input_shape": [1, 28, 28]},
+        {"channels": 3, "input_shape": [1, 28, 28]},
+        {"interpolation": "unsupported"},
+        {"interpolation": None},
+    ],
+)
+def test_rejects_unsupported_or_conflicting_preprocessing(image_path, metadata, update):
+    metadata.update(update)
+    with pytest.raises(ValueError):
+        preprocess(image_path, metadata)
+
+
+def test_legacy_transform_names(image_path, metadata):
+    metadata["preprocessing"] = ["ToTensor", "Normalize"]
+    assert preprocess(image_path, metadata).shape == (1, 1, 28, 28)
+
+
+@pytest.mark.parametrize("labels", [["a", "a"], [1, "1"], [None], [True], [""]])
+def test_rejects_ambiguous_labels(labels):
+    with pytest.raises(ValueError, match="labels"):
+        predictor.class_labels({"labels": labels})
+
+
+def test_class_count_mismatch():
+    with pytest.raises(ValueError, match="num_classes"):
+        predictor.class_labels({"labels": ["OK", "defective"], "num_classes": 3})
+
+
+def test_validate_model(loaded_model):
+    predictor.validate_model(loaded_model)
+
+
+def test_non_png_jpeg_rejected(tmp_path, metadata):
+    path = tmp_path / "image.gif"
+    Image.new("L", (4, 4)).save(path)
+    with pytest.raises(ValueError, match="PNG or JPEG"):
+        preprocess(path, metadata)
