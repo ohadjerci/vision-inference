@@ -11,11 +11,13 @@ evaluates, and registers models. This project provides the `vision-infer` CLI an
 
 ## Pipeline overview
 
-![Vision inference pipeline: CI checks, training and the shared MLflow registry, versioned model loading and validation, and image prediction on CPU or CUDA.](docs/images/vision-inference-pipeline.png)
+![Vision inference pipeline: CI checks, the shared MLflow registry, the Python backend for model loading and CPU/CUDA prediction, and the React frontend exchanging image requests and JSON results with FastAPI.](docs/images/vision-inference-pipeline.png)
 
 The separate training project publishes models to MLflow. Inference resolves the selected
 version, downloads its model and metadata, and preprocesses images for prediction.
 The web app supports MNIST digits and PCB classification; the CLI provides digit predictions.
+The React frontend sends the image, prediction mode, and selected device to the FastAPI
+backend, then displays the returned prediction. The CLI uses the backend directly.
 
 ## Prerequisites
 
