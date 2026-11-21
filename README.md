@@ -9,6 +9,14 @@ Python backend downloads a packaged model without importing the training checkou
 [ML Engineering Lab](https://github.com/ohadjerci/ml-engineering-lab) trains,
 evaluates, and registers models. This project provides the `vision-infer` CLI and a browser page for MNIST drawing and defect-image classification.
 
+## Pipeline overview
+
+![Vision inference pipeline: CI checks, training and the shared MLflow registry, versioned model loading and validation, and image prediction on CPU or CUDA.](docs/images/vision-inference-pipeline.png)
+
+The separate training project publishes models to MLflow. Inference resolves the selected
+version, downloads its model and metadata, and preprocesses images for prediction.
+The web app supports MNIST digits and PCB classification; the CLI provides digit predictions.
+
 ## Prerequisites
 
 - Linux x86-64, Git access to this repository, Docker Engine, and Docker Compose.
